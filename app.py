@@ -2,8 +2,11 @@ import streamlit as st
 import pandas as pd
 from datetime import date, datetime
 from html import escape
-from languages import LANGUAGES, LANG_CODES, RTL_LANGUAGES, t, t_lang
+from languages import LANGUAGES, LANG_CODES, RTL_LANGUAGES, iso, t, t_lang
 from voice import speak_button, speech_input
+from brain import sakhi_reply
+import bhashini_api as bhashini
+import llm_api
 
 st.set_page_config(
     page_title="SakhiShield AI",
@@ -32,10 +35,33 @@ div.stButton > button {width: 100%; min-height: 3.6rem; font-size: 1.1rem; borde
 
 if "reports" not in st.session_state:
     st.session_state.reports = []
+GREETING = "Hello. I am here to listen without judgement. You decide what to share."
 if "chat" not in st.session_state:
-    st.session_state.chat = [
-        ("Sakhi", "Hello. I am here to listen without judgement. You decide what to share.")
-    ]
+    st.session_state.chat = [("Sakhi", GREETING, "English")]   # (who, shown text, language of the text)
+    st.session_state.chat_en = [("Sakhi", GREETING)]            # what the reply brain reads
+if "mic_n" not in st.session_state:
+    st.session_state.mic_n = 0
+
+
+def play_audio(audio_bytes):
+    try:
+        st.audio(audio_bytes, format="audio/wav", autoplay=True)
+    except TypeError:
+        st.audio(audio_bytes, format="audio/wav")
+
+
+def listen_widget(text, text_lang, key):
+    """Listen button: Bhashini voice when connected, otherwise the device's own voice."""
+    if bhashini.ready() and text_lang not in ("English", "Hindi"):
+        if st.button("🔊 " + t("listen"), key=key):
+            audio_bytes = bhashini.tts(text, iso(text_lang))
+            if audio_bytes:
+                play_audio(audio_bytes)
+            else:
+                st.caption("Could not make the audio just now.")
+    else:
+        speak_button(text, LANG_CODES[text_lang], label=t("listen"))
+
 if "commute" not in st.session_state:
     st.session_state.commute = False
 
@@ -74,31 +100,6 @@ def classify_demo(text):
     if any(word in t for word in medium):
         return "Medium", "Normal", "Please offer support and arrange human review."
     return "Low", "Normal", "No urgent keyword was detected. This does not mean the report is unimportant."
-
-def sakhi_response(message, language):
-    msg = (message or "").lower()
-    if language == "Hindi":
-        if any(w in msg for w in ["खतरा", "धमकी", "पीछा", "अभी"]):
-            return ("यदि आप अभी खतरे में हैं, तो सुरक्षित सार्वजनिक स्थान पर जाएँ और स्थानीय आपातकालीन सेवा "
-                    "या भरोसेमंद व्यक्ति से तुरंत संपर्क करें। 112 (आपातकाल), 181 (महिला हेल्पलाइन) या 1098 (चाइल्डलाइन) पर कॉल करें। "
-                    "यह शैक्षणिक डेमो कोई वास्तविक अलर्ट नहीं भेजता।")
-        if any(w in msg for w in ["posh", "pocso", "कानून", "शिकायत", "अधिकार", "समिति"]):
-            return ("भारत में अलग-अलग स्थितियों के लिए अलग कानून हैं: POSH कानून कार्यस्थल पर यौन उत्पीड़न के लिए, POCSO कानून 18 वर्ष से कम बच्चों के विरुद्ध यौन अपराधों के लिए, और घरेलू हिंसा से महिलाओं का संरक्षण अधिनियम घर में हिंसा के लिए है। "
-                    "मदद: 112 (आपातकाल), 181 (महिला हेल्पलाइन), 1098 (चाइल्डलाइन)। यह कानूनी सलाह नहीं है।")
-        return ("मैं आपकी बात बिना निर्णय किए सुनने के लिए यहाँ हूँ। क्या आप बताना चाहेंगी कि क्या हुआ, "
-                "कब हुआ और कहाँ हुआ? नाम या पहचान बताना ज़रूरी नहीं है।")
-    if any(w in msg for w in ["danger", "threat", "followed", "unsafe right now"]):
-        return ("If you may be in immediate danger, move to a safer public place and contact local emergency "
-                "services or someone you trust now: call 112 (emergency), 181 (Women Helpline) or 1098 (CHILDLINE). "
-                "This demo cannot send an alert. Would you like to describe "
-                "what happened for a human reviewer?")
-    if any(w in msg for w in ["posh", "pocso", "law", "committee", "complaint", "rights"]):
-        return ("In India, different laws cover different situations: the POSH Act covers sexual harassment at the workplace, "
-                "POCSO covers sexual offences against children under 18, and the Domestic Violence Act covers violence at home. "
-                "Helplines: 112 (emergency), 181 (Women Helpline), 1098 (CHILDLINE). I can help organise information, but this is not legal advice.")
-    return ("I am here to listen without judgement. Share only what you feel comfortable sharing. "
-            "What happened, when did it happen, and where did it happen? Please leave out names and "
-            "identifying details.")
 
 st.sidebar.title("🛡️ SakhiShield AI")
 lang = st.sidebar.selectbox(
@@ -157,34 +158,104 @@ elif page == "Sakhi Assistant":
         guidance = t("g_" + topic)
         shown_in = t_lang("g_" + topic)
         st.markdown('<div class="help-card">' + escape(guidance) + "</div>", unsafe_allow_html=True)
-        speak_button(guidance, LANG_CODES[shown_in], label=t("listen"))
+        listen_widget(guidance, shown_in, "listen_help")
         if shown_in != language:
             st.caption("This language is not ready yet, so the English text is shown.")
+        elif language not in ("English", "Hindi", "Telugu", "Tamil", "Malayalam"):
+            st.caption("Machine-translated, may contain mistakes. In an emergency call 112.")
 
-    # 2) Talk or type to Sakhi
+    # 2) Talk or type to Sakhi (voice and text, in the chosen language)
     st.markdown("---")
     st.markdown("### " + t("talk"))
     st.caption("Do not enter names, phone numbers, addresses or other identifying details.")
-    reply_lang = "Hindi" if language == "Hindi" else "English"
-    if language not in ("English", "Hindi"):
-        st.info("Chat replies are in English and Hindi for now. The picture buttons and the Listen button work in more languages.")
-    spoken = speech_input(LANG_CODES[language], key="stt", label=t("speak"))
-    for speaker, message in st.session_state.chat:
+    code = iso(language)
+
+    # Reply engine: built-in rules (private) or an AI model (needs keys and the person's agreement)
+    engine = "rules"
+    ai_options = llm_api.available()
+    if ai_options:
+        engine = st.radio(
+            "Reply engine", ["rules"] + ai_options, horizontal=True, key="engine",
+            format_func=lambda e: "Built-in rules (private)" if e == "rules" else llm_api.PROVIDERS[e])
+        if engine != "rules":
+            st.warning("Your messages are sent to " + llm_api.PROVIDERS[engine] + " to write the replies. "
+                       "Do not share names, phone numbers or addresses. If you are under 18, please ask a trusted adult first.")
+            if st.checkbox("I understand and agree", key="ai_agree"):
+                st.info("In danger? Call 112. Women Helpline: 181. CHILDLINE: 1098.")
+            else:
+                engine = "rules"
+    else:
+        st.caption("AI replies are switched off. Add your Claude or OpenAI key to .streamlit/secrets.toml to switch them on.")
+    use_ai = engine != "rules"
+    use_bhashini = bhashini.ready() and language not in ("English", "Hindi")
+    if use_ai:
+        st.caption("AI replies may contain mistakes and are weaker in smaller languages. In an emergency call 112.")
+    elif use_bhashini:
+        st.caption("Your voice and text are sent to the Bhashini language service for translation. "
+                   "Replies are machine-translated and may contain mistakes. In an emergency call 112.")
+    elif language not in ("English", "Hindi"):
+        st.info("Chat in this language needs the Bhashini language service or an AI engine, which are not connected yet. Replies are in English for now.")
+
+    spoken = None
+    if use_bhashini:
+        recording = st.audio_input(t("speak"), key="mic_%d" % st.session_state.mic_n)
+        if recording is not None:
+            with st.spinner("..."):
+                spoken = bhashini.asr(recording.getvalue(), code)
+            st.session_state.mic_n += 1
+            if not spoken:
+                st.warning("I could not understand the recording. Please try again, or type your message.")
+    else:
+        spoken = speech_input(LANG_CODES[language], key="stt", label=t("speak"))
+
+    for n, (speaker, message, message_lang) in enumerate(st.session_state.chat):
         with st.chat_message("assistant" if speaker == "Sakhi" else "user"):
             st.write(message)
             if speaker == "Sakhi":
-                speak_button(message, LANG_CODES[reply_lang], label=t("listen"))
+                listen_widget(message, message_lang, "listen_%d" % n)
+    note = st.session_state.pop("ai_note", None)
+    if note:
+        st.caption(note)
+
     prompt = st.chat_input("Type a message / अपना संदेश लिखें…") or spoken
     if prompt:
-        st.session_state.chat.append(("You", prompt))
-        st.session_state.chat.append(("Sakhi", sakhi_response(prompt, reply_lang)))
+        brain_language = "Hindi" if language == "Hindi" else "English"
+        english_prompt = prompt
+        if use_bhashini:
+            english_prompt = bhashini.translate(prompt, code, "en") or prompt
+        st.session_state.chat.append(("You", prompt, language))
+        st.session_state.chat_en.append(("You", english_prompt))
+
+        answer, shown, shown_lang = None, None, None
+        if use_ai:
+            risk = llm_api.risk_of(prompt + " " + english_prompt)       # fixed safety rules run first
+            turns = [("assistant" if who == "Sakhi" else "user", text)
+                     for who, text, _lang in st.session_state.chat]
+            with st.spinner("..."):
+                ai_text = llm_api.reply(engine, turns, language, risk, prompt + " " + english_prompt)
+            if ai_text:
+                answer, shown, shown_lang = ai_text, ai_text, language
+            else:
+                st.session_state.ai_note = "The AI engine did not answer, so the built-in rules replied."
+        if answer is None:        # built-in rules (also the safety net if the AI is unavailable)
+            answer = sakhi_reply(st.session_state.chat_en, brain_language)
+            shown, shown_lang = answer, brain_language
+            if use_bhashini:
+                translated = bhashini.translate(answer, "en", code)
+                if translated:
+                    shown, shown_lang = translated, language
+        st.session_state.chat_en.append(("Sakhi", answer))
+        st.session_state.chat.append(("Sakhi", shown, shown_lang))
         st.rerun()
     if st.button("Clear conversation"):
-        st.session_state.chat = [
-            ("Sakhi", "Hello. I am here to listen without judgement. You decide what to share.")
-        ]
+        st.session_state.chat = [("Sakhi", GREETING, "English")]
+        st.session_state.chat_en = [("Sakhi", GREETING)]
         st.rerun()
-    st.caption("Responses are predefined demonstration guidance. No external AI model or POSH document retrieval is connected yet.")
+    st.caption("Replies come from fixed demonstration rules, or from an AI engine if you switch one on. Neither gives legal advice.")
+    for key, label in (("bhashini_error", "Bhashini"), ("llm_error", "AI engine")):
+        if st.session_state.get(key):
+            with st.expander("Technical note: " + label + " (for the developer)"):
+                st.code(st.session_state[key])
 
 elif page == "Report an Incident":
     st.title("📝 Incident Report – Demonstration")

@@ -203,13 +203,34 @@ for _name, _words in _QUICK_HELP.items():
     TEXT[_name].update(_words)
 
 
+def iso(lang):
+    """Short language code used by Bhashini, e.g. 'te' for Telugu."""
+    return LANG_CODES[lang].split("-")[0]
+
+
+def _auto_text(lang):
+    """Machine translation of all English screen text into `lang` (needs Bhashini keys). {} if unavailable."""
+    if lang == "English":
+        return {}
+    try:
+        import bhashini_api
+    except Exception:
+        return {}
+    return bhashini_api.ui_text(iso(lang), tuple(sorted(TEXT["English"].items())))
+
+
 def t(key):
-    """Return the text for `key` in the chosen language (English if missing)."""
+    """Text for `key` in the chosen language: checked translation first, then Bhashini, then English."""
     lang = st.session_state.get("lang", "English")
-    return TEXT.get(lang, {}).get(key) or TEXT["English"].get(key, key)
+    text = TEXT.get(lang, {}).get(key)
+    if text:
+        return text
+    return _auto_text(lang).get(key) or TEXT["English"].get(key, key)
 
 
 def t_lang(key):
-    """Name of the language in which t(key) is really shown (English if not translated yet)."""
+    """Name of the language in which t(key) is really shown (English if not translated)."""
     lang = st.session_state.get("lang", "English")
-    return lang if TEXT.get(lang, {}).get(key) else "English"
+    if TEXT.get(lang, {}).get(key) or _auto_text(lang).get(key):
+        return lang
+    return "English"
